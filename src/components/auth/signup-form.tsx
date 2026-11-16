@@ -3,6 +3,7 @@
 import { FormEvent, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useDemoAuth } from "@/components/auth/demo-auth";
+import { meetsPasswordRequirements, SUPABASE_PASSWORD_REQUIREMENTS } from "@/lib/password-policy";
 
 type FormValues = {
   fullName: string;
@@ -21,13 +22,6 @@ const initialValues: FormValues = {
   password: "",
   confirmPassword: "",
 };
-
-const passwordRequirements = [
-  { label: "At least 8 characters", test: (value: string) => value.length >= 8 },
-  { label: "One lowercase letter", test: (value: string) => /[a-z]/.test(value) },
-  { label: "One uppercase letter", test: (value: string) => /[A-Z]/.test(value) },
-  { label: "One special character", test: (value: string) => /[^A-Za-z0-9]/.test(value) },
-];
 
 function GoogleIcon() {
   return (
@@ -60,7 +54,7 @@ function validate(values: FormValues): FormErrors {
   else if (!/^\S+@\S+\.\S+$/.test(values.email)) errors.email = "Enter a valid email address.";
   if (!values.phone.trim()) errors.phone = "Enter your phone number.";
   else if (!/^\+?[0-9\s()-]{7,}$/.test(values.phone)) errors.phone = "Enter a valid phone number.";
-  if (!passwordRequirements.every((requirement) => requirement.test(values.password))) errors.password = "Your password does not meet all the requirements.";
+  if (!meetsPasswordRequirements(values.password)) errors.password = "Your password does not meet all the requirements.";
   if (values.confirmPassword !== values.password) errors.confirmPassword = "Passwords must match.";
   return errors;
 }
@@ -173,7 +167,7 @@ export function SignupForm() {
             <button type="button" onClick={() => setShowPassword((current) => !current)} className="absolute right-3 top-1/2 -translate-y-1/2 text-grey" aria-label={showPassword ? "Hide password" : "Show password"}><EyeIcon hidden={!showPassword} /></button>
           </div>
           <ul id="password-requirements" className="mt-3 grid gap-1 text-xs text-grey sm:grid-cols-2">
-            {passwordRequirements.map((requirement) => {
+            {SUPABASE_PASSWORD_REQUIREMENTS.map((requirement) => {
               const met = requirement.test(values.password);
               return <li key={requirement.label} className={met ? "text-green-700" : ""}>{met ? "✓" : "○"} {requirement.label}</li>;
             })}

@@ -62,7 +62,31 @@ test("signup validation and demo verification step work", async ({ page }) => {
   await page.getByLabel("Full name").fill("Playwright Test");
   await page.getByLabel("Email address").fill("playwright.isolated@example.test");
   await page.getByLabel("Phone number").fill("+254700000099");
+
+  const requirements = page.locator("#password-requirements");
+  await expect(requirements).toContainText("At least 8 characters");
+  await expect(requirements).toContainText("One lowercase letter");
+  await expect(requirements).toContainText("One uppercase letter");
+  await expect(requirements).toContainText("One number");
+  await expect(requirements).toContainText("One supported special character");
+
+  await page.getByLabel("Password", { exact: true }).fill("PlaywrightTest!");
+  await page.getByLabel("Confirm password").fill("PlaywrightTest!");
+  await page.getByRole("button", { name: "Create account" }).click();
+  await expect(page.getByText("Your password does not meet all the requirements.")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Verify your email first" })).toHaveCount(0);
+
+  await page.getByLabel("Password", { exact: true }).fill("PlaywrightTest1😀");
+  await page.getByLabel("Confirm password").fill("PlaywrightTest1😀");
+  await page.getByRole("button", { name: "Create account" }).click();
+  await expect(page.getByText("Your password does not meet all the requirements.")).toBeVisible();
+
   await page.getByLabel("Password", { exact: true }).fill("PlaywrightTest123!");
+  await page.getByLabel("Confirm password").fill("PlaywrightTest123?");
+  await page.getByRole("button", { name: "Create account" }).click();
+  await expect(page.getByText("Passwords must match.")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Verify your email first" })).toHaveCount(0);
+
   await page.getByLabel("Confirm password").fill("PlaywrightTest123!");
   await page.getByRole("button", { name: "Create account" }).click();
   await expect(page.getByRole("heading", { name: "Verify your email first" })).toBeVisible();
