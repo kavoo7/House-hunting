@@ -222,8 +222,10 @@ SELECT is((SELECT pg_catalog.array_agg(p.proname ORDER BY p.proname)
               AND pg_catalog.has_function_privilege('authenticated', p.oid, 'EXECUTE')),
           ARRAY['appoint_ordinary_administrator', 'approve_founder_admin_removal',
                 'get_my_account_context', 'initiate_founder_admin_removal',
-                'list_pending_founder_removals', 'restore_administrator',
-                'revoke_ordinary_administrator', 'step_down_administrator']::name[],
+                'list_location_suggestions', 'list_my_location_suggestions',
+                'list_pending_founder_removals', 'moderate_location_suggestion',
+                'restore_administrator', 'revoke_ordinary_administrator',
+                'step_down_administrator', 'submit_location_suggestion']::name[],
           'authenticated has EXECUTE only on the explicit private operations required by exposed wrappers');
 SELECT ok(NOT EXISTS (
             SELECT 1

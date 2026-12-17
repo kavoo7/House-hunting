@@ -62,6 +62,11 @@ erDiagram
   PROPERTY_VERSIONS ||--o{ PROPERTY_VERSION_AMENITIES : selects
   PROPERTY_OPTION_CATALOG ||--o{ PROPERTY_VERSIONS : property_type
   PROPERTY_OPTION_CATALOG ||--o{ PROPERTY_VERSION_AMENITIES : amenity
+  LOCATION_CATALOG ||--o{ LOCATION_CATALOG : parent
+  LOCATION_CATALOG ||--o{ PROPERTY_LOCATION_DETAILS : selected
+  PROPERTY_VERSIONS ||--|| PROPERTY_LOCATION_DETAILS : locates
+  LOCATION_CATALOG ||--o{ LOCATION_SUGGESTIONS : county
+  AUTH_USERS ||--o{ LOCATION_SUGGESTIONS : suggests
   PROPERTIES ||--o{ SAVED_PROPERTIES : saved
   AUTH_USERS ||--o{ SAVED_PROPERTIES : saves
   PROPERTY_VERSIONS ||--o{ PROPERTY_REVIEW_EVENTS : reviewed
@@ -183,6 +188,72 @@ One configurable catalog for property types and amenities, matching Platform Set
 | `created_at`, `updated_at` | `timestamptz` | NOT NULL defaults/trigger. |
 
 Constraints/indexes: unique `(kind, normalized_key)`; index `(kind, is_active, sort_order)`. No ordinary DELETE. A referenced/deactivated option remains readable in historical versions; submission functions require a currently active option.
+
+### 4.4a Location catalogue and suggestions
+
+Locations are catalogue data, not arbitrary estate text on a property. The initial catalogue is seeded with all 47 officially recognized Kenyan counties. A location record may represent a county, town, estate, neighbourhood or another explicitly approved useful level. The first implementation should keep the hierarchy to a county and its child locations unless a real product requirement needs another level.
+
+#### `location_catalog`
+
+This is the single catalogue for selectable property locations. It is intentionally extensible without requiring separate tables for every geographic level.
+
+| Column | Type | Rules |
+|---|---|---|
+| `id` | `uuid` | PK; stable internal identifier, never a name-based foreign key. |
+| `parent_location_id` | `uuid` | Nullable self-FK to `location_catalog(id) ON DELETE RESTRICT`. Counties have NULL; child locations point directly to their county. |
+| `kind` | enum/text | `county`, `town`, `estate`, `neighbourhood`, or another explicitly approved catalogue kind. |
+| `name` | `text` | Required, trimmed and bounded canonical display name. |
+| `normalized_name` | `text` | Server-generated deterministic comparison value: input is trimmed, runs matched by PostgreSQL's `[[:space:]]` regular-expression class are collapsed to one space, and the result is lowercased. This implementation does not claim full Unicode whitespace normalization, accent folding or fuzzy matching. |
+| `status` | enum | `active` or `retired`. Retired rows remain addressable by existing properties but are not selectable for new submissions. |
+| `source` | enum/text | `seeded` or `approved_suggestion`. |
+| `created_at`, `updated_at` | `timestamptz` | Required. |
+| `retired_at` | `timestamptz` | Nullable; set when retired. |
+
+Counties are root rows: `kind = 'county'` requires `parent_location_id IS NULL`. Every current non-county kind requires a non-NULL parent whose `kind = 'county'`; the Migration 3 trigger enforces this one-level hierarchy on every insert or parent/kind change. It also rejects self-parenting and cycles, even though the current county-child rule makes deeper cycles impossible. Any future hierarchy expansion requires an explicitly approved parent-kind rule and a reviewed constraint/trigger change. The trusted property-version operation resolves the selected location's county parent and stores it with the version; it rejects a location that is not under the requested active county.
+
+Uniqueness is scoped to the parent, kind and normalized name: `UNIQUE (parent_location_id, kind, normalized_name)`, with an equivalent unique rule for root counties where `parent_location_id IS NULL`. The uniqueness rule covers retired rows too, so re-adding an old name reuses/reactivates its stable row instead of creating a second identity. This prevents duplicates within a county while allowing the same name in different counties or at different approved kinds. Index `(parent_location_id, status, normalized_name)` for county-child lookups and `(kind, status, normalized_name)` for catalogue administration. The normalization rule is deterministic case/whitespace normalization only; distinct spellings, accents and official names remain distinct unless an administrator explicitly renames the canonical row.
+
+#### `property_location_details`
+
+Property versions reference a valid catalogue location and may supplement it with optional descriptive detail:
+
+| Column | Type | Rules |
+|---|---|---|
+| `version_id` | `uuid` | PK/FK to `property_versions(id) ON DELETE CASCADE`. |
+| `location_id` | `uuid` | NOT NULL FK to `location_catalog(id) ON DELETE RESTRICT`; must reference an active location at submission time. |
+| `location_name_snapshot` | `text` | NOT NULL; server-copied canonical location name as displayed when this version is submitted. Never supplied as authoritative client data and never rewritten by a catalogue rename. |
+| `street_details` | `text` | Nullable, bounded plain text for street/road/building/landmark details. |
+| `created_at`, `updated_at` | `timestamptz` | Required. |
+
+`street_details` supplements `location_id` and can never replace it. The submit operation copies the canonical `location_catalog.name` into `location_name_snapshot` in the same transaction. An edit can change location only through a new pending version, while the currently approved public version remains unchanged. Renaming a catalogue row updates only the canonical catalogue record; it must not update any version snapshot. Filtering, joins and search use `location_id` (and its county ancestor), never `location_name_snapshot` or street text as a location identity. Existing versions retain both their stable foreign key and historical submitted name if a catalogue row is renamed or retired.
+
+#### `location_suggestions`
+
+Contributors may propose a missing estate, neighbourhood, town or other approved kind. Suggestions are not catalogue rows and must never be returned by the selectable-location read operation.
+
+| Column | Type | Rules |
+|---|---|---|
+| `id` | `uuid` | PK. |
+| `suggested_by` | `uuid` | Nullable FK to `profiles(id) ON DELETE SET NULL` so coordinated account deletion can scrub the submitter; on creation it is always derived from `auth.uid()`, never trusted from the browser. |
+| `parent_location_id` | `uuid` | NOT NULL FK to an active county row. |
+| `kind` | enum/text | Same approved location-kind allowlist as the catalogue. |
+| `suggested_name` | `text` | Required, trimmed, bounded plain text. |
+| `normalized_name` | `text` | Server-generated using the same trim, repeated-whitespace collapse and case-folding rule as `location_catalog`; no accent folding or fuzzy matching. |
+| `status` | enum | `pending`, `approved`, or `rejected`. |
+| `reviewed_by` | `uuid` | Nullable FK to `profiles(id) ON DELETE SET NULL`; administrator only. |
+| `reviewed_at` | `timestamptz` | Nullable; required once decided. |
+| `review_reason` | `text` | Nullable for approval, required for rejection; bounded plain text. |
+| `created_at`, `updated_at` | `timestamptz` | Required. |
+
+Index `(status, parent_location_id, normalized_name)` and `(suggested_by, created_at DESC)`. A transaction must lock the county and check both catalogue rows of any status and unresolved suggestions using the same kind and normalized-name key. An exact match is reused: approval may reactivate a retired row, but it must not create a second identity. A conflicting kind or non-equivalent name requires rejection or a new reviewed suggestion. Approval atomically creates or reuses the catalogue row, records reviewer and decision, and prevents a conflicting catalogue row. Rejection records the reviewer, timestamp and non-empty reason but never makes the name selectable. Migration 3 currently prevents an equivalent rejected suggestion from being resubmitted because the suggestion uniqueness rule includes rejected rows; whether rejected equivalents should later be resubmittable is unresolved and must be decided before changing that rule.
+
+Public and authenticated catalogue consumers receive only active catalogue rows. Pending suggestions are visible only to their submitter through an owner-scoped path and to authorized administrators through moderation; they are never property locations. Retiring a location is administrator-controlled and does not delete or invalidate existing property references. New versions cannot select a retired location, while existing approved listings continue to resolve their historical reference until an explicit property edit changes it.
+
+RLS and grants follow the existing private-schema/API-boundary pattern. Public catalogue reads use a deliberately exposed read-only safe view or narrow invoker function returning active catalogue fields only. Anonymous clients receive no suggestions or moderation metadata. Authenticated active contributors may call a trusted operation to create a suggestion, with contributor role, account status and `suggested_by = auth.uid()` enforced; there is no raw client insert. Contributors may read only their own suggestions. Active administrators may list and decide suggestions through narrow invoker wrappers delegating to private `SECURITY DEFINER` operations. Those operations derive the verified actor, enforce administrator status/role, lock relevant rows, require a rejection reason, and append an audit event. Clients cannot set status, reviewer, timestamps, source or catalogue identifiers directly.
+
+Migration 3 is the authoritative source for the 47 county rows: it inserts the fixed stable IDs and names as part of the migration, and a conflicting existing row causes the migration to fail rather than being silently ignored. Migrations are applied once by Supabase; the inline seed is not a second independently maintained seed source. `supabase/seed.sql` remains an intentionally empty configured local fixture entry point. Later reviewed migrations may add curated child locations or approved suggestions. Do not import browser storage or silently convert demo free-text locations.
+
+**Migration boundary clarification:** Migration 3 implements this catalogue and suggestion infrastructure independently. Its implemented hierarchy is deliberately one level: county roots with direct town, estate or neighbourhood children. It does not claim arbitrary-depth hierarchy support and does not create `properties`, `property_versions`, property-location foreign keys or `location_name_snapshot`. Migration 4 will add the minimal property/version foundation, store the stable location reference and copy the canonical location name into the immutable version snapshot at submission time. Historical snapshot and property-location consistency tests therefore belong to Migration 4.
 
 ### 4.5 `properties`
 
@@ -614,7 +685,7 @@ Each step should be one reviewed migration (or a small cohesive set), with RLS/p
 1. **Environment and schema boundary**: separate local/development, staging and production; create private non-exposed schema, explicit API grants, RLS defaults and safe helper conventions. Test private objects are absent from API discovery and unauthorized roles have no grants.
 2. **Migration 1 — identity, roles, status and audit foundation**: create profiles, `Active`/`Suspended`/`Closed` status, additive role grants, Auth `AFTER INSERT` profile/registered-user provisioning, dedicated function-owner roles, the approved invoker/private-operation identity bridge, RLS/FORCE RLS, minimized append-only audit storage, and identity-bound voluntary administrator self-step-down. Do not assign founders, run bootstrap, or expose account deletion. Test provisioning atomicity, identity/JWT boundary, owner/ACL/RLS behavior, audit permissions and concurrent last-admin protection.
 3. **Migration 2 — founder governance and administrator role operations**: create exactly three fixed founder slots and the permanent one-time bootstrap marker; protected bootstrap; new administrator grants and ordinary-admin involuntary revocation using one active founder authorization; restoration of former administrator privileges using authorization from one active original founder; involuntary founding-administrator removal with one eligible initiator and two independent approvals; immutable audit; and shared last-active-administrator locking. Preserve founder designation/slot on role removal. Do not duplicate Migration 1's voluntary self-step-down function; test its integration with founder designation. Enforce that suspended administrators cannot perform administrative actions and any active administrator may restore their account access, but do not add suspension/reactivation endpoints here. Suspension-initiation policy and Auth ban/session effects remain deferred. Test each role transition separately and concurrent count protection. Full account-deletion processing remains deferred until its data and Storage dependencies exist.
-4. **Property catalog, identity and versions**: catalog, properties, immutable versions, amenities, review events, safe public listing view and authenticated contact access. Implement submit/edit/resubmit/review/publication. Test old approved version remains visible while an edit is pending, only an approved version replaces it, and anonymous paths never expose representative contacts.
+4. **Location and property catalog, identity and versions**: seed all 47 counties; add the county-child location catalogue, suggestion moderation lifecycle and safe catalogue reads; then add properties, immutable versions, location references and submitted-name snapshots, amenities, review events, safe public listing view and authenticated contact access. Implement submit/edit/resubmit/review/publication. Test hierarchy/cycle/parent-county constraints, deterministic duplicate prevention, pending-suggestion invisibility, contributor/admin authorization, approval reuse/reactivation, retirement/rename preservation, immutable version snapshots, stable-ID filtering, old approved-version visibility during edits, approved-version replacement, and anonymous paths never exposing representative contacts.
 5. **Storage and deletion saga**: private property bucket, ownership policies, validated uploads, metadata, signed access, deletion worker and Auth deletion integration. Test cross-owner denial, unpublished-image privacy, complete account erasure across DB/Auth/Storage, idempotent retry/failure, and restore/replay before real records.
 6. **Contributor/admin operations and audit**: contributor role grant/revocation, suspension/reactivation and explicit listing disposition; admin correction/removal and immutable audit. Test contributor suspension without automatic unpublishing and preserve the distinct administrator/founder authorization rules established in Migration 2.
 7. **Registered-user records**: saved properties, saved searches/locations/types and notification preferences. No enquiries table. Test ownership, deletion cascades, search constraints, optional email preferences and mandatory security notices.

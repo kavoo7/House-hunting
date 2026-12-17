@@ -1,0 +1,2 @@
+-- Migration 3 seeds the immutable 47-county catalogue. This file is kept as
+-- the configured local seed entry point; fixtures are created by isolated tests.
